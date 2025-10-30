@@ -13,91 +13,22 @@ jobs:
     outputs:
       affected-data-products: ${{ steps.detect-changes.outputs.affected-data-products }}
       has-changes: ${{ steps.detect-changes.outputs.has-changes }}
-      github-token: ${{ steps.generate-token.outputs.token }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Extract repository names from config
-        id: extract-repos
-        run: |
-          # Extract all repository names from config (remove owner prefix)
-          repo_names=$(jq -r '.["data-products"][].repository' config/data-products.json | sed 's|.*/||')
-          
-          # Convert to multi-line format for GitHub App token action
-          repo_list=$(echo "$repo_names" | tr '\n' ' ' | sed 's/ $//')
-          
-          echo "Repository names: $repo_list"
-          echo "repo-names<<EOF" >> $GITHUB_OUTPUT
-          echo "$repo_names" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
-
-      - name: Generate GitHub App Token
+      - name: Generate GitHub App Token (skip for now)
         id: generate-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ steps.extract-repos.outputs.repo-names }}
+        run: |
+          # We'll generate tokens per repository in the matrix job to avoid
+          # needing access to repositories that might not exist yet
+          echo "token=skip" >> $GITHUB_OUTPUT
 
       - name: Detect changed data products
         id: detect-changes
-        run: |
-          # Get changed files in this push
-          if [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
-            # First commit, check all files
-            changed_files=$(git ls-files)
-          else
-            # Compare with previous commit
-            changed_files=$(git diff --name-only ${{ github.event.before }} ${{ github.sha }})
-          fi
-          
-          echo "Changed files:"
-          echo "$changed_files"
-          
-          # Parse data-products.json to get mappings
-          data_products=$(cat config/data-products.json | jq -r '.["data-products"][] | "\(.name):\(.repository)"')
-          
-          # Find affected data products
-          affected_products=""
-          
-          while IFS= read -r line; do
-            if [[ $line == Data-Products/* ]]; then
-              # Extract folder name (e.g., DP-1 from Data-Products/DP-1/...)
-              folder=$(echo "$line" | cut -d'/' -f2)
-              
-              # Find corresponding repository from config
-              while IFS=':' read -r name repo; do
-                # Match folder name with data product name pattern
-                if [[ "$name" == *"$folder"* ]] || [[ "$folder" == *"$(echo $name | sed 's/Data-Product-/DP-/')"* ]]; then
-                  if [[ ! "$affected_products" =~ "$repo" ]]; then
-                    if [ -n "$affected_products" ]; then
-                      affected_products="$affected_products,$repo"
-                    else
-                      affected_products="$repo"
-                    fi
-                  fi
-                  break
-                fi
-              done <<< "$data_products"
-            fi
-          done <<< "$changed_files"
-          
-          echo "Affected data products: $affected_products"
-          
-          # Set outputs
-          if [ -n "$affected_products" ]; then
-            # Convert comma-separated list to JSON array
-            json_array="[\"$(echo "$affected_products" | sed 's/,/","/g')\"]"
-            echo "affected-data-products=$json_array" >> $GITHUB_OUTPUT
-            echo "has-changes=true" >> $GITHUB_OUTPUT
-          else
-            echo "affected-data-products=[]" >> $GITHUB_OUTPUT
-            echo "has-changes=false" >> $GITHUB_OUTPUT
-          fi
+        run: .github/scripts/detect-changes.sh "${{ github.event.before }}" "${{ github.sha }}"
 
   notify-data-products:
     if: needs.detect-changes.outputs.has-changes == 'true'
@@ -112,23 +43,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Extract repository name
+        id: extract-repo
+        run: |
+          # Extract just the repository name from owner/repo format
+          repo_name="${{ matrix.repository }}"
+          repo_name=${repo_name##*/}  # Remove everything before the last /
+          echo "repo-name=$repo_name" >> $GITHUB_OUTPUT
+
+      - name: Generate GitHub App Token
+        id: generate-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.extract-repo.outputs.repo-name }}
+
       - name: Get data product info
         id: get-dp-info
-        run: |
-          # Find the data product name/folder that corresponds to this repository
-          repo="${{ matrix.repository }}"
-          data_products=$(cat config/data-products.json | jq -r '.["data-products"][] | select(.repository == "'"$repo"'") | .name')
-          
-          # Also get the folder name (DP-1, DP-2, etc.)
-          folder_name=$(echo "$data_products" | sed 's/Data-Product-/DP-/')
-          
-          echo "data-product-name=$data_products" >> $GITHUB_OUTPUT
-          echo "data-product-folder=$folder_name" >> $GITHUB_OUTPUT
+        run: .github/scripts/get-dp-info.sh "${{ matrix.repository }}"
 
       - name: Notify Data Product Change
         uses: peter-evans/repository-dispatch@v3
         with:
-          token: ${{ needs.detect-changes.outputs.github-token }}
+          token: ${{ steps.generate-token.outputs.token }}
           repository: ${{ matrix.repository }}
           event-type: auth-changed
           client-payload: |
