@@ -1,0 +1,19 @@
+{
+  "data-products": [
+    {
+      "name": "Data-Product-1",
+      "repository": "YohannesDK/DP-1",
+      "description": "Data Product 1"
+    },
+    {
+      "name": "Data-Product-2",
+      "repository": "YohannesDK/DP-2",
+      "description": "Data Product 2"
+    },
+    {
+      "name": "Data-Product-3",
+      "repository": "YohannesDK/DP-3",
+      "description": "Data Product 3"
+    }
+  ]
+}

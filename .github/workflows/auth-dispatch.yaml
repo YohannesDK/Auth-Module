@@ -1,0 +1,133 @@
+name: Auth-Dispatch
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  detect-changes:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      affected-data-products: ${{ steps.detect-changes.outputs.affected-data-products }}
+      has-changes: ${{ steps.detect-changes.outputs.has-changes }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed data products
+        id: detect-changes
+        run: |
+          # Get changed files in this push
+          if [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
+            # First commit, check all files
+            changed_files=$(git ls-files)
+          else
+            # Compare with previous commit
+            changed_files=$(git diff --name-only ${{ github.event.before }} ${{ github.sha }})
+          fi
+          
+          echo "Changed files:"
+          echo "$changed_files"
+          
+          # Parse data-products.json to get mappings
+          data_products=$(cat config/data-products.json | jq -r '.["data-products"][] | "\(.name):\(.repository)"')
+          
+          # Find affected data products
+          affected_products=""
+          
+          while IFS= read -r line; do
+            if [[ $line == Data-Products/* ]]; then
+              # Extract folder name (e.g., DP-1 from Data-Products/DP-1/...)
+              folder=$(echo "$line" | cut -d'/' -f2)
+              
+              # Find corresponding repository from config
+              while IFS=':' read -r name repo; do
+                # Match folder name with data product name pattern
+                if [[ "$name" == *"$folder"* ]] || [[ "$folder" == *"$(echo $name | sed 's/Data-Product-/DP-/')"* ]]; then
+                  if [[ ! "$affected_products" =~ "$repo" ]]; then
+                    if [ -n "$affected_products" ]; then
+                      affected_products="$affected_products,$repo"
+                    else
+                      affected_products="$repo"
+                    fi
+                  fi
+                  break
+                fi
+              done <<< "$data_products"
+            fi
+          done <<< "$changed_files"
+          
+          echo "Affected data products: $affected_products"
+          
+          # Set outputs
+          if [ -n "$affected_products" ]; then
+            # Convert comma-separated list to JSON array
+            json_array="[\"$(echo "$affected_products" | sed 's/,/","/g')\"]"
+            echo "affected-data-products=$json_array" >> $GITHUB_OUTPUT
+            echo "has-changes=true" >> $GITHUB_OUTPUT
+          else
+            echo "affected-data-products=[]" >> $GITHUB_OUTPUT
+            echo "has-changes=false" >> $GITHUB_OUTPUT
+          fi
+
+  notify-data-products:
+    if: needs.detect-changes.outputs.has-changes == 'true'
+    needs: detect-changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        repository: ${{ fromJson(needs.detect-changes.outputs.affected-data-products) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate GitHub App Token
+        id: generate-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          repositories: ${{ matrix.repository }}
+
+      - name: Get data product info
+        id: get-dp-info
+        run: |
+          # Find the data product name/folder that corresponds to this repository
+          repo="${{ matrix.repository }}"
+          data_products=$(cat config/data-products.json | jq -r '.["data-products"][] | select(.repository == "'"$repo"'") | .name')
+          
+          # Also get the folder name (DP-1, DP-2, etc.)
+          folder_name=$(echo "$data_products" | sed 's/Data-Product-/DP-/')
+          
+          echo "data-product-name=$data_products" >> $GITHUB_OUTPUT
+          echo "data-product-folder=$folder_name" >> $GITHUB_OUTPUT
+
+      - name: Notify Data Product Change
+        uses: peter-evans/repository-dispatch@v3
+        with:
+          token: ${{ steps.generate-token.outputs.token }}
+          repository: ${{ matrix.repository }}
+          event-type: auth-module-changed
+          client-payload: |
+            {
+              "source_repository": "${{ github.repository }}",
+              "source_branch": "main",
+              "source_commit": "${{ github.sha }}",
+              "change_type": "data-product-update",
+              "target_repository": "${{ matrix.repository }}",
+              "data_product_name": "${{ steps.get-dp-info.outputs.data-product-name }}",
+              "data_product_folder": "${{ steps.get-dp-info.outputs.data-product-folder }}"
+            }
+
+      - name: Log Data Product Notification
+        run: |
+          echo "Notified ${{ matrix.repository }} of auth module changes"
+          echo "Event type: auth-module-changed"
+
