@@ -114,7 +114,7 @@ jobs:
         with:
           token: ${{ steps.generate-token.outputs.token }}
           repository: ${{ matrix.repository }}
-          event-type: auth-module-changed
+          event-type: auth-changed
           client-payload: |
             {
               "source_repository": "${{ github.repository }}",
@@ -129,5 +129,5 @@ jobs:
       - name: Log Data Product Notification
         run: |
           echo "Notified ${{ matrix.repository }} of auth module changes"
-          echo "Event type: auth-module-changed"
+          echo "Event type: auth-changed"
 
