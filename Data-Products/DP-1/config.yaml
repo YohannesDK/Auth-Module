@@ -1,5 +1,5 @@
 name: Data-Product-1
 config:
-  - Prop1: val1+change1
+  - Prop1: val1+change1+change2
   - Prop2: val2
   - Prop3: val3

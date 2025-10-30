@@ -13,11 +13,35 @@ jobs:
     outputs:
       affected-data-products: ${{ steps.detect-changes.outputs.affected-data-products }}
       has-changes: ${{ steps.detect-changes.outputs.has-changes }}
+      github-token: ${{ steps.generate-token.outputs.token }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Extract repository names from config
+        id: extract-repos
+        run: |
+          # Extract all repository names from config (remove owner prefix)
+          repo_names=$(jq -r '.["data-products"][].repository' config/data-products.json | sed 's|.*/||')
+          
+          # Convert to multi-line format for GitHub App token action
+          repo_list=$(echo "$repo_names" | tr '\n' ' ' | sed 's/ $//')
+          
+          echo "Repository names: $repo_list"
+          echo "repo-names<<EOF" >> $GITHUB_OUTPUT
+          echo "$repo_names" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Generate GitHub App Token
+        id: generate-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.extract-repos.outputs.repo-names }}
 
       - name: Detect changed data products
         id: detect-changes
@@ -88,14 +112,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Generate GitHub App Token
-        id: generate-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          repositories: ${{ matrix.repository }}
-
       - name: Get data product info
         id: get-dp-info
         run: |
@@ -112,7 +128,7 @@ jobs:
       - name: Notify Data Product Change
         uses: peter-evans/repository-dispatch@v3
         with:
-          token: ${{ steps.generate-token.outputs.token }}
+          token: ${{ needs.detect-changes.outputs.github-token }}
           repository: ${{ matrix.repository }}
           event-type: auth-changed
           client-payload: |
